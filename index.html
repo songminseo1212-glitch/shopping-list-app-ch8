@@ -57,21 +57,61 @@
     .add-btn:disabled { background: #93b4f0; cursor: wait; }
     .status { margin: -8px 0 16px; font-size: 13px; color: #777; min-height: 1em; }
     .status.error { color: #e11d48; }
+    [hidden] { display: none !important; }
+    .topbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 4px; }
+    .topbar h1 { margin: 0; }
+    .user { display: flex; align-items: center; gap: 8px; font-size: 14px; color: #555; }
+    .user-name { font-weight: bold; word-break: break-all; }
+    .logout-btn { padding: 6px 10px; background: #eef0f4; color: #333; font-size: 13px; }
+    .logout-btn:hover { background: #e2e6ee; }
+    .login-view { text-align: center; padding: 32px 0 12px; }
+    .github-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 12px 20px;
+      background: #24292f;
+      color: #fff;
+      font-size: 16px;
+    }
+    .github-btn:hover { background: #3a4048; }
+    .github-btn:disabled { background: #6b7178; cursor: wait; }
+    .github-btn svg { width: 20px; height: 20px; fill: currentColor; }
   </style>
 </head>
 <body>
   <main class="app">
-    <h1>🛒 쇼핑 리스트</h1>
-    <p class="summary" id="summary"></p>
+    <header class="topbar">
+      <h1>🛒 쇼핑 리스트</h1>
+      <div class="user" id="user-bar" hidden>
+        <span class="user-name" id="user-name"></span>
+        <button type="button" class="logout-btn" id="logout-btn">로그아웃</button>
+      </div>
+    </header>
 
-    <form id="add-form">
-      <input type="text" id="item-input" placeholder="살 물건을 입력하세요" autocomplete="off" aria-label="새 아이템">
-      <button type="submit" class="add-btn">추가</button>
-    </form>
+    <!-- 로그인하지 않았을 때: 깃허브 로그인 단추만 보인다 -->
+    <section class="login-view" id="login-view" hidden>
+      <button type="button" class="github-btn" id="login-btn">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+        깃허브로 로그인
+      </button>
+    </section>
+
+    <!-- 로그인했을 때: 쇼핑 리스트 -->
+    <section id="list-view" hidden>
+      <p class="summary" id="summary"></p>
+
+      <form id="add-form">
+        <input type="text" id="item-input" placeholder="살 물건을 입력하세요" autocomplete="off" aria-label="새 아이템">
+        <button type="submit" class="add-btn">추가</button>
+      </form>
+    </section>
     <p class="status" id="status" role="status" aria-live="polite"></p>
 
-    <ul id="list"></ul>
-    <p class="empty" id="empty">목록이 비어 있어요. 살 물건을 추가해 보세요!</p>
+    <section id="list-body" hidden>
+      <ul id="list"></ul>
+      <p class="empty" id="empty">목록이 비어 있어요. 살 물건을 추가해 보세요!</p>
+    </section>
   </main>
 
   <script type="module">
@@ -82,9 +122,21 @@
     const SUPABASE_KEY = "sb_publishable_aXt8LOhPmQ63qQ7P8WFhmQ_aBgkH1NJ";
     const TABLE = "shop_items";
     const LEGACY_STORAGE_KEY = "shopping-list-items"; // 예전 로컬 스토리지 키 (한 번만 옮긴다)
+    // 깃허브 로그인을 마친 뒤 돌아올 주소 (Supabase 대시보드의 Redirect URLs에도 들어 있어야 한다)
+    const REDIRECT_URL = "https://shopping-list-app-ch8-liart.vercel.app";
+
+    // 로그인이 실패해 돌아오면 주소에 error_description이 붙는다. Supabase가 주소를 정리하기 전에 먼저 읽어 둔다
+    const oauthError = readOAuthError();
 
     const supabase = createClient(SUPABASE_URL, SUPABASE_KEY);
 
+    const loginView = document.getElementById("login-view");
+    const loginBtn = document.getElementById("login-btn");
+    const listView = document.getElementById("list-view");
+    const listBody = document.getElementById("list-body");
+    const userBar = document.getElementById("user-bar");
+    const userNameEl = document.getElementById("user-name");
+    const logoutBtn = document.getElementById("logout-btn");
     const form = document.getElementById("add-form");
     const input = document.getElementById("item-input");
     const addBtn = form.querySelector(".add-btn");
@@ -94,6 +146,15 @@
     const statusEl = document.getElementById("status");
 
     let items = [];
+    let currentUserId = null; // 로그인한 사용자 id (로그아웃 상태면 null)
+    let channel = null;       // 실시간 구독 채널
+
+    function readOAuthError() {
+      const params = new URLSearchParams(location.search.slice(1) + "&" + location.hash.slice(1));
+      const message = params.get("error_description") || params.get("error");
+      if (message) history.replaceState(null, "", location.pathname);
+      return message;
+    }
 
     function setStatus(message, isError = false) {
       statusEl.textContent = message;
@@ -121,6 +182,7 @@
         .from(TABLE)
         .select("id, text, done, created_at")
         .order("created_at", { ascending: true });
+      if (!currentUserId) return; // 불러오는 사이에 로그아웃했으면 버린다
       if (error) {
         setStatus("목록을 불러오지 못했어요: " + error.message, true);
         return;
@@ -250,29 +312,107 @@
     });
 
     // 실시간 동기화: 다른 창/기기에서 바뀐 내용을 바로 반영
-    supabase
-      .channel("shop-items-changes")
-      .on("postgres_changes", { event: "*", schema: "public", table: TABLE }, (payload) => {
-        if (payload.eventType === "DELETE") {
-          removeLocal(payload.old.id);
-        } else {
-          upsertLocal(payload.new);
-        }
-        render();
-      })
-      .subscribe((status) => {
-        if (status === "SUBSCRIBED") {
-          // 처음 불러온 뒤 구독이 연결되기 전까지 생긴 변경을 놓치지 않도록 다시 불러온다
-          fetchItems();
-        } else if (status === "CHANNEL_ERROR" || status === "TIMED_OUT") {
-          setStatus("실시간 연결이 끊겼어요. 새로고침하면 최신 목록을 볼 수 있어요.", true);
-        }
-      });
+    function startRealtime() {
+      if (channel) return;
+      channel = supabase
+        .channel("shop-items-changes")
+        .on("postgres_changes", { event: "*", schema: "public", table: TABLE }, (payload) => {
+          if (payload.eventType === "DELETE") {
+            removeLocal(payload.old.id);
+          } else {
+            upsertLocal(payload.new);
+          }
+          render();
+        })
+        .subscribe((status) => {
+          if (status === "SUBSCRIBED") {
+            // 처음 불러온 뒤 구독이 연결되기 전까지 생긴 변경을 놓치지 않도록 다시 불러온다
+            fetchItems();
+          } else if (status === "CHANNEL_ERROR" || status === "TIMED_OUT") {
+            setStatus("실시간 연결이 끊겼어요. 새로고침하면 최신 목록을 볼 수 있어요.", true);
+          }
+        });
+    }
 
-    setStatus("불러오는 중…");
-    render();
-    await migrateLegacyItems();
-    await fetchItems();
+    function stopRealtime() {
+      if (!channel) return;
+      supabase.removeChannel(channel);
+      channel = null;
+    }
+
+    // 깃허브 사용자 이름: 깃허브 아이디(user_name)를 먼저, 없으면 다른 이름을 쓴다
+    function githubName(user) {
+      const meta = user.user_metadata || {};
+      return meta.user_name || meta.preferred_username || meta.full_name || meta.name || user.email || "깃허브 사용자";
+    }
+
+    function showLoggedOut() {
+      currentUserId = null;
+      stopRealtime();
+      items = [];
+      render();
+      userBar.hidden = true;
+      listView.hidden = true;
+      listBody.hidden = true;
+      loginView.hidden = false;
+      loginBtn.disabled = false;
+      setStatus("");
+    }
+
+    async function showLoggedIn(user) {
+      userNameEl.textContent = githubName(user);
+      userBar.hidden = false;
+      loginView.hidden = true;
+      listView.hidden = false;
+      listBody.hidden = false;
+      if (currentUserId === user.id) return; // 토큰 갱신 등으로 같은 사용자가 다시 알려진 경우
+
+      currentUserId = user.id;
+      setStatus("불러오는 중…");
+      render();
+      await migrateLegacyItems();
+      if (currentUserId !== user.id) return; // 그 사이 로그아웃했으면 멈춘다
+      await fetchItems();
+      if (currentUserId !== user.id) return;
+      startRealtime();
+    }
+
+    loginBtn.addEventListener("click", async () => {
+      loginBtn.disabled = true;
+      setStatus("깃허브로 이동하는 중…");
+      const { error } = await supabase.auth.signInWithOAuth({
+        provider: "github",
+        options: { redirectTo: REDIRECT_URL },
+      });
+      if (error) {
+        setStatus("로그인을 시작하지 못했어요: " + error.message, true);
+        loginBtn.disabled = false;
+      }
+    });
+
+    logoutBtn.addEventListener("click", async () => {
+      logoutBtn.disabled = true;
+      const { error } = await supabase.auth.signOut();
+      logoutBtn.disabled = false;
+      if (error) setStatus("로그아웃하지 못했어요: " + error.message, true);
+    });
+
+    // 처음 열 때(INITIAL_SESSION)와 로그인/로그아웃할 때마다 화면을 바꾼다
+    supabase.auth.onAuthStateChange((event, session) => {
+      // 이 콜백 안에서 바로 Supabase를 다시 부르면 멈출 수 있어 다음 차례로 미룬다
+      setTimeout(() => {
+        if (session?.user) {
+          showLoggedIn(session.user);
+        } else {
+          showLoggedOut();
+          if (oauthError && event === "INITIAL_SESSION") {
+            setStatus("깃허브 로그인에 실패했어요: " + oauthError, true);
+          }
+        }
+      }, 0);
+    });
+
+    setStatus("로그인 상태를 확인하는 중…");
   </script>
 </body>
 </html>

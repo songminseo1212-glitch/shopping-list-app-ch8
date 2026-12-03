@@ -54,6 +54,9 @@
     .delete-btn { background: transparent; color: #e11d48; font-size: 14px; padding: 4px 8px; }
     .delete-btn:hover { background: #ffe4e6; }
     .empty { text-align: center; color: #999; padding: 24px 0; font-size: 14px; }
+    .add-btn:disabled { background: #93b4f0; cursor: wait; }
+    .status { margin: -8px 0 16px; font-size: 13px; color: #777; min-height: 1em; }
+    .status.error { color: #e11d48; }
   </style>
 </head>
 <body>
@@ -65,35 +68,92 @@
       <input type="text" id="item-input" placeholder="살 물건을 입력하세요" autocomplete="off" aria-label="새 아이템">
       <button type="submit" class="add-btn">추가</button>
     </form>
+    <p class="status" id="status" role="status" aria-live="polite"></p>
 
     <ul id="list"></ul>
     <p class="empty" id="empty">목록이 비어 있어요. 살 물건을 추가해 보세요!</p>
   </main>
 
-  <script>
-    const STORAGE_KEY = "shopping-list-items";
+  <script type="module">
+    import { createClient } from "https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm";
+
+    // 공개(publishable) 키: 브라우저에 노출돼도 되는 키이며, 접근 범위는 RLS 정책이 정한다
+    const SUPABASE_URL = "https://rcqtljhtlshcbffeziay.supabase.co";
+    const SUPABASE_KEY = "sb_publishable_aXt8LOhPmQ63qQ7P8WFhmQ_aBgkH1NJ";
+    const TABLE = "shop_items";
+    const LEGACY_STORAGE_KEY = "shopping-list-items"; // 예전 로컬 스토리지 키 (한 번만 옮긴다)
+
+    const supabase = createClient(SUPABASE_URL, SUPABASE_KEY);
+
     const form = document.getElementById("add-form");
     const input = document.getElementById("item-input");
+    const addBtn = form.querySelector(".add-btn");
     const list = document.getElementById("list");
     const empty = document.getElementById("empty");
     const summary = document.getElementById("summary");
+    const statusEl = document.getElementById("status");
 
-    let items = load();
+    let items = [];
 
-    function load() {
-      try {
-        const data = JSON.parse(localStorage.getItem(STORAGE_KEY));
-        return Array.isArray(data) ? data : [];
-      } catch (e) {
-        return [];
-      }
+    function setStatus(message, isError = false) {
+      statusEl.textContent = message;
+      statusEl.classList.toggle("error", isError);
     }
 
-    function save() {
+    function sortItems() {
+      items.sort((a, b) => a.created_at.localeCompare(b.created_at));
+    }
+
+    // 같은 id가 있으면 바꾸고, 없으면 추가 (내 요청 결과와 실시간 이벤트가 겹쳐도 중복되지 않게)
+    function upsertLocal(row) {
+      const index = items.findIndex((i) => i.id === row.id);
+      if (index >= 0) items[index] = row;
+      else items.push(row);
+      sortItems();
+    }
+
+    function removeLocal(id) {
+      items = items.filter((i) => i.id !== id);
+    }
+
+    async function fetchItems() {
+      const { data, error } = await supabase
+        .from(TABLE)
+        .select("id, text, done, created_at")
+        .order("created_at", { ascending: true });
+      if (error) {
+        setStatus("목록을 불러오지 못했어요: " + error.message, true);
+        return;
+      }
+      items = data;
+      setStatus("");
+      render();
+    }
+
+    // 예전에 로컬 스토리지에 저장해 둔 아이템이 있으면 데이터베이스로 한 번 옮긴다
+    async function migrateLegacyItems() {
+      let legacy;
       try {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(items));
+        legacy = JSON.parse(localStorage.getItem(LEGACY_STORAGE_KEY));
       } catch (e) {
-        // 저장소를 쓸 수 없는 환경이면 저장만 건너뛰고 앱은 계속 동작
+        return;
+      }
+      if (!Array.isArray(legacy) || legacy.length === 0) return;
+
+      const rows = legacy
+        .filter((i) => i && typeof i.text === "string" && i.text.trim())
+        .map((i) => ({ text: i.text.trim().slice(0, 200), done: Boolean(i.done) }));
+      if (rows.length) {
+        const { error } = await supabase.from(TABLE).insert(rows);
+        if (error) {
+          setStatus("예전 목록을 옮기지 못했어요: " + error.message, true);
+          return; // 실패하면 로컬 데이터를 지우지 않고 다음에 다시 시도
+        }
+      }
+      try {
+        localStorage.removeItem(LEGACY_STORAGE_KEY);
+      } catch (e) {
+        // 지울 수 없어도 앱 동작에는 문제 없음
       }
     }
 
@@ -130,38 +190,89 @@
         : "아직 추가된 아이템이 없어요.";
     }
 
-    function add(text) {
-      items.push({ id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), text, done: false });
-      save();
+    async function add(text) {
+      const { data, error } = await supabase
+        .from(TABLE)
+        .insert({ text })
+        .select("id, text, done, created_at")
+        .single();
+      if (error) {
+        setStatus("추가하지 못했어요: " + error.message, true);
+        return false;
+      }
+      setStatus("");
+      upsertLocal(data);
       render();
+      return true;
     }
 
-    function toggle(id) {
+    async function toggle(id) {
       const item = items.find((i) => i.id === id);
-      if (item) item.done = !item.done;
-      save();
+      if (!item) return;
+      const done = !item.done;
+      item.done = done; // 화면은 먼저 바꾸고, 실패하면 되돌린다
       render();
+
+      const { error } = await supabase.from(TABLE).update({ done }).eq("id", id);
+      if (error) {
+        setStatus("완료 표시를 저장하지 못했어요: " + error.message, true);
+        await fetchItems();
+      }
     }
 
-    function remove(id) {
-      items = items.filter((i) => i.id !== id);
-      save();
+    async function remove(id) {
+      removeLocal(id);
       render();
+
+      const { error } = await supabase.from(TABLE).delete().eq("id", id);
+      if (error) {
+        setStatus("삭제하지 못했어요: " + error.message, true);
+        await fetchItems();
+      }
     }
 
-    form.addEventListener("submit", (e) => {
+    form.addEventListener("submit", async (e) => {
       e.preventDefault();
       const text = input.value.trim();
       if (!text) {
         input.focus();
         return;
       }
-      add(text);
-      input.value = "";
+      if (text.length > 200) {
+        setStatus("200자 이하로 입력해 주세요.", true);
+        return;
+      }
+      addBtn.disabled = true;
+      const ok = await add(text);
+      addBtn.disabled = false;
+      if (ok) input.value = "";
       input.focus();
     });
 
+    // 실시간 동기화: 다른 창/기기에서 바뀐 내용을 바로 반영
+    supabase
+      .channel("shop-items-changes")
+      .on("postgres_changes", { event: "*", schema: "public", table: TABLE }, (payload) => {
+        if (payload.eventType === "DELETE") {
+          removeLocal(payload.old.id);
+        } else {
+          upsertLocal(payload.new);
+        }
+        render();
+      })
+      .subscribe((status) => {
+        if (status === "SUBSCRIBED") {
+          // 처음 불러온 뒤 구독이 연결되기 전까지 생긴 변경을 놓치지 않도록 다시 불러온다
+          fetchItems();
+        } else if (status === "CHANNEL_ERROR" || status === "TIMED_OUT") {
+          setStatus("실시간 연결이 끊겼어요. 새로고침하면 최신 목록을 볼 수 있어요.", true);
+        }
+      });
+
+    setStatus("불러오는 중…");
     render();
+    await migrateLegacyItems();
+    await fetchItems();
   </script>
 </body>
 </html>
